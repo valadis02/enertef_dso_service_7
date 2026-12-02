@@ -46,6 +46,8 @@ def env(scenario, **kw):
 
 def run(args, cwd, e):
     name = "_".join(a.replace("/", "-") for a in args)[:150]
+    if args and args[0] == "mv_sim.py" and "NETS" in e:      # EXTENSION: one done marker per MV network
+        name += "_nets" + e["NETS"]
     if "exp_final_lv_ext.py" in args:       # one "done" marker per classifier variant, so changing MODEL reruns it
         name += EXT_TAG
     out = os.path.join(e["CM_WORK"], "done", name)
@@ -140,11 +142,51 @@ def mv_level(L, err, w, meter=None):
         src = os.path.join(se["CM_WORK"], "simbench", "mv_cache85_month")
         for f in os.listdir(src):
             if f.startswith(code) and not os.path.exists(os.path.join(cache, f)):
-                os.symlink(os.path.join(src, f), os.path.join(cache, f))
+                safe_link(os.path.join(src, f), os.path.join(cache, f))
     parallel([(["exp_mv.py", "class_0.5", c, f"{lo}-{lo + 4}"], SB_CODE, e) for c in MV for lo in (0, 4, 8, 12)], w)
     run(["-c", "import sys; sys.argv=['x','summary']; import exp_final_mv as E; E.data()"], SB_CODE, e)
     parallel([(["exp_final_mv.py", str(i)], SB_CODE, e) for i in (0, 1, 3)] +
              [(["exp_final_mv.py", "2", f"{lo}-{lo + 4}"], SB_CODE, e) for lo in (0, 4, 8, 12)], w)
+
+
+def safe_link(src, dst):
+    """EXTENSION: symlink, or a copy where symlinks are not allowed (Windows without developer mode)."""
+    try:
+        os.symlink(src, dst)
+    except (OSError, NotImplementedError):
+        shutil.copy2(src, dst)
+
+
+def mv_uc4_80(w):
+    """EXTENSION: only use case 4 (SimBench MV), 80% correct documentation, then the UC4 export for the
+    multi-task graph model (simbench/exp_final_mv_ext.py -> mv_doc80/simbench/uc4_cache_month.pkl)."""
+    print("[SimBench MV 80%] use case 4 only", flush=True)
+    mv_level(80, "0.20", w)
+    run(["exp_final_mv_ext.py"], SB_CODE, env("mv_doc80", DOCERR="0.20", MVSET="85"))
+
+
+def far_west_uc1_80(w):
+    """EXTENSION: only Far West use case 1, 80% correct documentation (no seven-out UC4 scenarios), then the export
+    for the multi-task graph model (far_west/exp_final_fw_ext.py -> far_west_doc80/far_west/fw_cache_month.pkl).
+    Needs the TAMU inputs in far_west/data (README: Far West data)."""
+    need = ["case_ACTIVSg2000.m", "ts/load_MW.csv", "ts/load_MVAR.csv", "ts/ren_MW.csv"]
+    miss = [f for f in need if not os.path.exists(os.path.join(FW_DATA, f))]
+    if miss:
+        sys.exit(f"Far West inputs missing in {FW_DATA}: {miss}. See README (Far West data).")
+    e = env("fw_scenarios", FWSTEP=1, FWHOURS=720, FWK=5)
+    q = os.path.join(e["CM_WORK"], "far_west")
+    e.update(FWOUT_MULTI=os.path.join(q, "scen_multi_q_month"), FWOUT7=os.path.join(q, "scen_fw7_month"))
+    if not os.path.exists(os.path.join(FW_DATA, "activsg2000_pp.json")):
+        run(["build_net.py"], FW_CODE, e)
+    cfg = json.load(open(os.path.join(FW_CODE, "configs.json")))
+    os.makedirs(os.path.join(q, "scen_q_month"), exist_ok=True)
+    os.makedirs(os.path.join(q, "scen_fw7_month"), exist_ok=True)
+    print("[Far West 80%] use case 1 only: one month of hourly AC power flow per configuration", flush=True)
+    parallel([(["generate.py", "4000", "720", str(s), str(s + 1), os.path.join(q, "scen_q_month")], FW_CODE, e)
+              for s in cfg["singles"]] +
+             [(["gen_multi.py", str(i), str(i + 1)], FW_CODE, e) for i in cfg["multi"]], w)
+    fw_scenario("far_west_doc80", q, cfg, w, False, DOCERR="0.20")
+    run(["exp_final_fw_ext.py"], FW_CODE, env("far_west_doc80", FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20"))
 
 
 def mv(w):
@@ -238,7 +280,7 @@ def collect():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", required=True, choices=["lv", "lv_uc1_80", "lv_realistic", "selftrain", "mv", "far_west",
+    ap.add_argument("--stage", required=True, choices=["lv", "lv_uc1_80", "mv_uc4_80", "far_west_uc1_80", "lv_realistic", "selftrain", "mv", "far_west",
                                                        "far_west_fast", "collect", "tables"])
     ap.add_argument("--workers", type=int, default=2)
     a = ap.parse_args()

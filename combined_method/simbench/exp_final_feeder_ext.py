@@ -164,13 +164,14 @@ def feeder():
     XG = pd.concat([X, GF], axis=1)
     PG = gb_lofo(XG, own + list(GF.columns), "net", Kof)                  # graph-aware
     PN = gb_lofo(X, own, "net", Kof)                                       # control: same classifier, no graph features
-    if not MISSING and not NOHEAD:                                         # cache for the multi-task model (FM step 2-3)
+    if not MISSING and not NOHEAD and __import__("os").environ.get("NOCACHE") != "1":   # cache for the multi-task model
         import pickle
         sfx = "_month" if __import__("os").environ.get("MONTH") == "1" else ""
         pickle.dump(dict(X=X, Cs=Cs, VV=VV,
                          cases={cs: (v[0], v[1], v[2].astype(np.float32), v[3].astype(np.float32), v[4]) for cs, v in cases.items()}),
                     open(f"{SB_WORK}/uc2_cache{sfx}.pkl", "wb"))
     out = []
+    DEC = {}                                               # per-customer decisions of the original method (metrics)
     for cs, (truth, doc, Pc, head, K, Vrel, lab_liu) in cases.items():
         dec = PF[cs].argmax(1)
         known = doc >= 0
@@ -186,6 +187,7 @@ def feeder():
         else:
             vt = vt_assign(Vrel, doc); ours = correct(Pc, head, doc, K, np.ones(len(doc), bool))
             comb = correct(Pc, head, dec, K, PF[cs].max(1) < GATE_HI)
+        DEC[cs] = dict(t=np.asarray(truth), d=np.asarray(doc), s13=np.asarray(dec), s=np.asarray(comb), P=np.asarray(PF[cs]))
         ext = {}
         for tag, PP in (("graph", PG), ("nograph", PN)):
             d2 = PP[cs].argmax(1)
@@ -203,6 +205,10 @@ def feeder():
                         ours_only=(ours == truth).mean(), combined_steps_1_3=(dec == truth).mean(), combined=(comb == truth).mean(),
                         liu_cluster_unknown=(lab_liu == truth)[~known].mean() if MISSING else np.nan,
                         combined_unknown=(comb == truth)[~known].mean() if MISSING else np.nan))
+    if not MISSING and not NOHEAD:
+        import pickle
+        sfx = "_month" if __import__("os").environ.get("MONTH") == "1" else ""
+        pickle.dump(DEC, open(f"{SB_WORK}/dec_base_uc2{sfx}.pkl", "wb"))
     return pd.DataFrame(out)
 
 

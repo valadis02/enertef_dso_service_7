@@ -192,6 +192,7 @@ if __name__ == "__main__":
     C = pickle.load(open(f"{SB_WORK}/lv_ctx_{METERS}_tdm{L.SUFM}.pkl", "rb"))
     code = SIMBENCH_FEEDERS[int(arg)]
     rows = []
+    DEC = {}
     sub = Xe[Xe.feeder == code]
     for case, g in sub.groupby("case"):
         ix = g.index.values; c = C[case]
@@ -208,7 +209,15 @@ if __name__ == "__main__":
         # combined
         Gd = L.decode(c["nodes"], c["fixed"], edges, P["final"][ix])
         r["combined_steps_1_3"] = share(Gd, c["tg"])
-        r["combined"] = share(refine(Gd, cands, c, p=dict(zip(edges, P["final"][ix]))), c["tg"])
+        Gr = refine(Gd, cands, c, p=dict(zip(edges, P["final"][ix])))
+        r["combined"] = share(Gr, c["tg"])
         rows.append(r)
+        # per-line decisions for the metrics (EXTENSION): true / documented / decided state of every candidate line
+        te = {frozenset(e) for e in c["tg"].edges()}; de = {frozenset(e) for e in c["doc"].edges()}
+        e13 = {frozenset(e) for e in Gd.edges()}; er = {frozenset(e) for e in Gr.edges()}
+        DEC[case] = dict(t=np.array([int(e in te) for e in edges]), d=np.array([int(e in de) for e in edges]),
+                         s13=np.array([int(e in e13) for e in edges]), s=np.array([int(e in er) for e in edges]),
+                         p=np.asarray(P["final"][ix]))
     pd.DataFrame(rows).to_csv(f"{OUT}/res_{arg}.csv", index=False)
+    pickle.dump(DEC, open(f"{OUT}/dec_{arg}.pkl", "wb"))
     print(code, "done", flush=True)

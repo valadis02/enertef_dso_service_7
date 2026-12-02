@@ -1,28 +1,40 @@
 # Extensions of the combined method (Dong Liu, TU Delft)
 
-All changes are in **new files** (`*_ext.py`); the original code is untouched. Same data, protocol and metric as the
-original: SimBench LV with personalized profiles, 6 feeders × 12 cases = 72 cases, |V| class 0.5 without phase angle,
-register 80% correct, training leave-one-feeder-out, share of correct lines (UC1) / customers (UC2).
-Paired differences are against the original combination; the 95% CI treats the 72 cases as independent
+All changes are in **new files** (`*_ext.py`, `metrics_ext.py`, `delftblue/`); the original code is untouched. Same data,
+protocol and metric as the original: SimBench LV with personalized profiles (6 feeders × 12 cases = 72 cases), SimBench MV
+(4 networks × 16 configurations = 64 cases), ACTIVSg2000 Far West (93 cases), |V| class 0.5 without phase angle,
+register 80% correct. LV: training leave-one-feeder-out; MV and Far West: configurations of the same networks held out,
+as in the original. Paired differences are against the original combination; the 95% CI treats the cases as independent
 (cases of one feeder are correlated, so the real uncertainty is larger).
+
+**Summary.** Replacing the random forest by other classifiers, by a stronger search (annealing, MILP) or by a joint
+estimation of the line lengths changes little. Learning on the graph does: a trainable graph neural network in step 2
+of the combination corrects 96.7% of the LV topology errors instead of 89.8% and gets the whole network right in 39% of
+the cases instead of 1.4%. One graph model for five tasks (LV topology, customer-feeder, phase, MV switch states,
+transmission topology) is as good as or better than the original method on four of them; MV switch states are its weak spot.
 
 ## New files
 
 | File | Content |
 |---|---|
-| `run_all_ext.py` | copy of `run_all.py`: classifier of step 2 selectable (`MODEL`, `CALIB`), stage `lv_uc1_80`, Windows-safe cache link |
-| `run_methods_ext.py` | runs every extension below, `--scenario doc80/real`, `--set KEY=VALUE`, `--compare` (table with paired CIs) |
-| `simbench/exp_final_lv_ext.py` | UC1 with other classifiers in step 2: gradient boosting, XGBoost, LightGBM, logistic regression, ± isotonic calibration |
+| `run_all_ext.py` | copy of `run_all.py`: classifier of step 2 selectable (`MODEL`, `CALIB`); stages `lv_uc1_80`, `mv_uc4_80`, `far_west_uc1_80`; one done marker per MV network; Windows-safe links |
+| `run_methods_ext.py` | runs every extension below: `--method gnn/gnnt/sa/milp/joint/uc2/uc3/mt/base/metrics`, `--scenario doc80/real`, `--set KEY=VALUE`, `--compare` |
+| `simbench/exp_final_lv_ext.py` | UC1 with other classifiers in step 2 (gradient boosting, XGBoost, LightGBM, logistic regression, ± isotonic calibration); saves per-line decisions |
 | `simbench/exp_gnn_lv_ext.py` | UC1, graph features: 2 rounds of fixed message passing on the candidate graph + rank among competing lines, gradient boosting |
-| `simbench/exp_gnn_torch_lv_ext.py` | UC1, **trainable** edge-aware graph neural network (torch only) |
+| `simbench/exp_gnn_torch_lv_ext.py` | UC1, trainable edge-aware graph neural network (torch only) |
 | `simbench/exp_sa_lv_ext.py` | UC1, simulated annealing / MCMC over radial trees with J as likelihood (replaces step 4) |
 | `simbench/exp_milp_lv_ext.py` | UC1, single-shot MILP: binary line variables, linearised power flow, radiality (scipy / HiGHS) |
 | `simbench/exp_joint_lv_ext.py` | UC1, joint estimation of topology and line length factors |
-| `simbench/exp_final_feeder_ext.py` | UC2 with graph features; writes the UC2 cache for the multi-task model |
-| `simbench/exp_multitask_ext.py` | one graph format and one GNN for UC1 + UC2 (first step towards a foundation model) |
+| `simbench/exp_final_feeder_ext.py` | UC2: original method + graph features; cache for the graph model |
+| `simbench/exp_final_phase_ext.py` | UC3: original method; cache for the graph model |
+| `simbench/exp_final_mv_ext.py` | UC4: export of the MV cases for the graph model; decisions of the original method |
+| `far_west/exp_final_fw_ext.py` | Far West UC1: export of the transmission cases for the graph model |
+| `simbench/exp_multitask_ext.py` | one graph format and one graph neural network for UC1-UC4 and Far West (multi-task, early stopping) |
+| `metrics_ext.py` | metrics beyond accuracy (correction rate, introduced errors, exact topology, F1, MCC, Brier, AUC, inspection) |
+| `delftblue/` | environment set-up and SLURM jobs for the TU Delft DelftBlue cluster (`README_DELFTBLUE.md`) |
 
 Run, e.g.: `python run_all_ext.py --stage lv_uc1_80`, then `python run_methods_ext.py --method gnnt` and
-`python run_methods_ext.py --compare` (details in the head of each file).
+`python run_methods_ext.py --compare`; the multi-task pipeline is in `delftblue/README_DELFTBLUE.md`.
 
 ## UC1, ideal register (80% correct)
 
@@ -67,19 +79,63 @@ Run, e.g.: `python run_all_ext.py --stage lv_uc1_80`, then `python run_methods_e
 
 The power-balance refinement dominates the final UC2 result; the graph features help the classifier (+4.5 points before refinement).
 
-## One model for UC1 + UC2 (feasibility check: 40 epochs, 1 seed)
+## One graph model for five tasks (towards a foundation model)
 
-| | single-task GNN | multi-task GNN (UC1 + UC2) | multi- vs. single-task |
-|---|---|---|---|
-| UC1 (%) | 97.82 | 97.03 | −0.78 ± 0.94 (10 better / 34 worse) |
-| UC2 (%) | 94.38 | 94.49 | +0.11 ± 1.38 |
+**Graph format.** Every case is one typed graph: LV buses, customers, virtual feeder and phase nodes, MV buses,
+transmission buses; edges are candidate lines (UC1, UC4 ring lines, Far West branches; one shared encoder), customer → feeder
+(UC2), customer → phase (UC3) and customer - customer context edges. Every node has the same 8 inputs from its own
+measurements (std and mean of V, P, Q, degree, root flag). Shared edge-aware message passing (3 layers), one input encoder
+per edge type and one output head per task. Decoding and physics refinement as in the original method of each task.
+Training: 3 seeds, early stopping on a validation fold inside the training data (without it, UC2 overfits: 86.3% after
+150 epochs instead of 95.4% after 40).
 
-One shared model learns both tasks; UC2 is unaffected, UC1 stays 1.8 points above the combination but slightly below
-its single-task model. No positive transfer yet at this data size (60 training graphs per task).
+### Accuracy (early stopping; UC1: share of correct lines, UC4: ring lines, Far West: branches)
+
+| Task | Original | Single-task GNN | One GNN, UC1-UC4 | One GNN, UC1-UC4 + Far West |
+|---|---|---|---|---|
+| UC1 topology (LV) | 95.14 | **98.14** (+3.00 ± 0.55) | 97.10 | 98.03 (+2.90 ± 0.64) |
+| UC2 customer-feeder (LV) | 94.20 | 94.47 | 93.64 | 93.25 |
+| UC3 phase (LV) | 98.90 | 98.24 | **98.94** | 98.62 |
+| UC4 switch states (MV) | **99.31** | 99.07 | 99.17 | 99.17 |
+| FW1 topology (transmission) | 99.30 | 99.30 | – | 99.22 |
+
+### Beyond accuracy (`metrics_ext.py`)
+
+Correction rate = share of the register errors corrected; introduced = correct register entries made wrong; exact = cases
+with every element right; found@30% = register errors found by checking the 30% of the elements with the highest
+probability of being wrong. "Shared" = the one model for all five tasks.
+
+| Task | Method | Correction rate (%) | Introduced / case | Exact (%) | AUC | Found@30% (%) |
+|---|---|---|---|---|---|---|
+| UC1 | original | 89.8 | 2.75 | 1.4 | 0.954 | 85.7 |
+| | single-task GNN | **96.7** (+8.0 ± 1.5) | **0.96** (−1.79 ± 0.33) | **38.9** | 0.993 | 90.5 |
+| | shared GNN | 95.8 (+7.6 ± 1.8) | 1.19 (−1.56 ± 0.30) | 36.1 | 0.990 | 89.8 |
+| UC2 | original | 83.1 | 1.46 | 15.3 | 0.750 | 62.9 |
+| | single-task GNN | 88.7 (+4.1 ± 4.9) | 1.40 | 18.1 | **0.891** | **83.2** |
+| | shared GNN | 89.3 (+4.0 ± 5.5) | 2.25 | 15.3 | 0.897 | 82.9 |
+| UC3 | original | 96.0 | 0.40 | 61.1 | 0.989 | 98.2 |
+| | single-task GNN | 95.5 (−0.7 ± 2.0) | 0.50 | 61.1 | 0.994 | 98.5 |
+| | shared GNN | **98.3** (+1.6 ± 1.0) | 0.33 | 65.3 | 0.998 | 99.2 |
+| UC4 | original | **76.0** | 0.16 | 62.5 | 0.980 | 97.9 |
+| | single-task GNN | 63.5 (−9.8 ± 5.6) | 0.13 | 54.7 | 0.926 | 93.8 |
+| | shared GNN | 68.2 (−6.3 ± 4.4) | 0.11 | 56.3 | 0.966 | 95.3 |
+| FW1 | original | 98.8 | 0.48 | 49.5 | 0.997 | 99.7 |
+| | single-task GNN | 98.1 (−0.6 ± 0.5) | 0.34 (−0.14 ± 0.13) | 51.6 | 0.998 | 99.9 |
+| | shared GNN | 97.9 (−0.9 ± 0.5) | 0.37 | 46.2 | 0.998 | 99.8 |
+
+**Reading.**
+- UC1: the graph model corrects more register errors, introduces two thirds fewer and gets the whole network right in
+  39% of the cases (original 1.4%).
+- UC2: the correction rate is not significantly different, but the probabilities rank the doubtful customers much
+  better: checking 30% of them finds 83% of the errors instead of 63%.
+- Sharing one model helps the tasks with little data: UC3 +2.7 and UC4 +4.7 points over their single-task models; adding
+  the transmission cases brings the shared model on UC1 back to the single-task level (36% exact instead of 28% without them).
+- UC4 (MV switch states, few open points per network) is the weak spot: the graph model misses more moved open points
+  than the original method.
 
 ## Limitations and next steps
 
-Simulated data only, 6 feeders, 80% documentation, few seeds. UC3 (phase) and UC4 (MV switches) fit the same graph
-format (customer → phase nodes; MV edges) but need their simulations (`phase_sim.py`, `mv_sim.py`) first.
-Next: larger and more varied training data (more networks, error types, meter settings), loss weighting for the
-multi-task model, UC3/UC4, then real measurements.
+Simulated data only (SimBench, one transmission area), 80% correct register, 3 seeds; UC4 and Far West test other
+configurations of networks seen in training; confidence intervals treat cases as independent. Next: more and more varied
+MV and LV networks (class weighting for the rare open points), training and testing on different networks and voltage
+levels (zero- and few-shot), self-supervised pre-training, then measured DSO data.

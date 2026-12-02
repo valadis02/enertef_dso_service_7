@@ -7,8 +7,11 @@
     python run_methods_ext.py --method gnn --scenario real              # same, realistic register (spare cables, wrong lengths)
     python run_methods_ext.py --method joint --scenario real            # 7: topology + line lengths jointly
     python run_methods_ext.py --method uc2                              # use case 2 (customer-feeder) with graph features
-    python run_methods_ext.py --method mt --set TASKS=both              # FM steps 2-3: one GNN for UC1 + UC2 (also TASKS=uc1, uc2)
+    python run_methods_ext.py --method uc3                              # use case 3 (phase): original method + cache for the GNN
+    python run_methods_ext.py --method mt --set TASKS=all               # one GNN for UC1-UC4 (also TASKS=uc1, uc2, uc3, uc4, both)
     python run_methods_ext.py --method mt --summary                     # table of the multi-task runs
+    python run_methods_ext.py --method base                             # per-element decisions of the original method (metrics)
+    python run_methods_ext.py --method metrics --set EARLY=1            # metrics beyond accuracy (metrics_ext.py)
     python run_methods_ext.py --compare                                 # table: every result folder vs combined, paired 95% CI
     python run_methods_ext.py --compare --scenario real
 
@@ -33,10 +36,10 @@ import pandas as pd
 import run_all_ext as R
 
 SCRIPT = {"sa": "exp_sa_lv_ext.py", "milp": "exp_milp_lv_ext.py", "gnn": "exp_gnn_lv_ext.py", "joint": "exp_joint_lv_ext.py",
-          "uc2": "exp_final_feeder_ext.py", "gnnt": "exp_gnn_torch_lv_ext.py",
-          "mt": "exp_multitask_ext.py"}
+          "uc2": "exp_final_feeder_ext.py", "uc3": "exp_final_phase_ext.py", "gnnt": "exp_gnn_torch_lv_ext.py",
+          "mt": "exp_multitask_ext.py", "base": None, "metrics": None}
 KNOBS = ["GNN_CLF", "GNN_GRAPH", "GNN_K", "STEPS", "SAMPLES", "T0FRAC", "LAM", "TSTRIDE", "SEED",
-         "KT", "TLIM", "GAP", "OBJ", "TSEL", "MODEL", "CALIB", "TAU", "EPOCHS", "HIDDEN", "LAYERS", "LR", "SEEDS", "THREADS", "BATCH", "TASKS", "QUICK"]
+         "KT", "TLIM", "GAP", "OBJ", "TSEL", "MODEL", "CALIB", "TAU", "EPOCHS", "HIDDEN", "LAYERS", "LR", "SEEDS", "THREADS", "BATCH", "TASKS", "QUICK", "MT_DIR", "MV_WORK", "FW_DIR", "EARLY", "EVAL_EVERY", "PATIENCE"]
 SCEN = {"doc80": ("lv_doc80", dict(DOCERR="0.20", CANDS="all")),
         "real": ("lv_realistic_doc80", dict(DOCERR="0.20", CANDS="all", REG="real"))}
 
@@ -117,6 +120,21 @@ def compare(scenario):
     T.to_csv(path, index=False); print("saved", path)
 
 
+def mt_tasks(sets):
+    t = sets.get("TASKS", "all")
+    groups = {"all": {"uc1", "uc2", "uc3", "uc4"}, "allfw": {"uc1", "uc2", "uc3", "uc4", "fw1"}, "both": {"uc1", "uc2"}}
+    return groups.get(t, set(t.split(",")))
+
+
+def mt_tag(sets):
+    t = sets.get("TASKS", "all").replace(",", "+")
+    return t + ("_quick" if sets.get("QUICK") == "1" else "") + ("_es" if sets.get("EARLY") == "1" else "")
+
+
+def mt_has_uc4(sets):
+    return "uc4" in mt_tasks(sets)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--method", choices=list(SCRIPT))
@@ -137,20 +155,53 @@ def main():
         r = subprocess.run([sys.executable, "-W", "ignore", SCRIPT[a.method], "summary"], cwd=R.SB_CODE, env=e,
                            capture_output=True, text=True)
         print(r.stdout); print(r.stderr[-2000:]); return
-    if a.method == "uc2":                 # use case 2: one job for all feeders (needs simbench), prints its own table
-        e["ASSIGN_GATE"] = "1.01"         # as run_all.py: refinement on every customer
-        print("  $", SCRIPT["uc2"], f"[{s}]  (several minutes)", flush=True)
-        r = subprocess.run([sys.executable, "-W", "ignore", SCRIPT["uc2"]], cwd=R.SB_CODE, env=e, capture_output=True, text=True)
+    if a.method == "base":                # decisions of the original method per element (for metrics_ext.py), no training
+        e2 = dict(e, NOCACHE="1", ASSIGN_GATE="1.01")       # UC2/UC3: do not rewrite the caches the graph models read
+        em = R.env("mv_doc80", DOCERR="0.20", MVSET="85")
+        for k in KNOBS:
+            em.pop(k, None)
+        jobs = [(["exp_final_lv_ext.py", str(i), "dec"], e, "base") for i in range(len(R.LV))] + \
+               [(["exp_final_feeder_ext.py", "dec"], e2, "base"), (["exp_final_phase_ext.py", "dec"], e2, "base")] + \
+               [(["exp_final_mv_ext.py", "base", str(i), "dec"], em, "base") for i in range(4)]
+        with ThreadPoolExecutor(a.workers) as ex:
+            list(ex.map(lambda j: run_job(*j), jobs))
+        return
+    if a.method == "metrics":             # tables of metrics_ext.py (suffix from --set QUICK / EARLY)
+        r = subprocess.run([sys.executable, "-W", "ignore", os.path.join(os.path.dirname(os.path.abspath(__file__)), "metrics_ext.py")],
+                           cwd=os.path.dirname(os.path.abspath(__file__)), env=e, capture_output=True, text=True)
+        print(r.stdout); print(r.stderr[-3000:] if r.returncode else ""); return
+    if a.method in ("uc2", "uc3"):        # use cases 2 and 3: one job for all feeders (needs simbench), prints its own table
+        if a.method == "uc2":
+            e["ASSIGN_GATE"] = "1.01"     # as run_all.py: refinement on every customer
+        print("  $", SCRIPT[a.method], f"[{s}]  (several minutes)", flush=True)
+        r = subprocess.run([sys.executable, "-W", "ignore", SCRIPT[a.method]], cwd=R.SB_CODE, env=e, capture_output=True, text=True)
         print(r.stdout[-3000:]); print(r.stderr[-3000:] if r.returncode else "")
         return
     if a.scenario != "doc80":
         ensure_baseline(a.scenario, a.workers)
-    tag = a.tag or ("_".join(f"{k}{v}" for k, v in sorted(sets.items())) or "default")
+    sets_tag = "_".join(f"{k}{v}" for k, v in sorted(sets.items()))
+    tag = "_".join(x for x in (a.tag, sets_tag) if x) or "default"     # --tag never hides which model a marker is for
     script = SCRIPT[a.method]
     # feeder 0 alone first (it trains the classifier and writes probs.pkl), then the others in parallel
     if run_job([script, "0", tag], e, a.scenario):
         with ThreadPoolExecutor(a.workers) as ex:
             list(ex.map(lambda i: run_job([script, str(i), tag], e, a.scenario), range(1, len(R.LV))))
+        if a.method == "mt" and mt_has_uc4(sets):  # UC4 is decoded with the MV pipeline, in the env of mv_doc80
+            mt_dir = os.path.join(e["CM_WORK"], "simbench", "multitask_" + mt_tag(sets))
+            em = R.env("mv_doc80", DOCERR="0.20", MVSET="85")
+            for k in KNOBS:
+                em.pop(k, None)
+            em.update(sets); em["MT_DIR"] = mt_dir
+            with ThreadPoolExecutor(a.workers) as ex:
+                list(ex.map(lambda i: run_job([script, "uc4dec", str(i), tag], em, "mv"), range(4)))
+        if a.method == "mt" and "fw1" in mt_tasks(sets):  # Far West is decoded with its own AC pipeline, env of far_west_doc80
+            mt_dir = os.path.join(e["CM_WORK"], "simbench", "multitask_" + mt_tag(sets))
+            ef = R.env("far_west_doc80", FWSTEP=1, FWHOURS=720, FWK=5, DOCERR="0.20")
+            for k in KNOBS:
+                ef.pop(k, None)
+            ef.update(sets); ef["MT_DIR"] = mt_dir
+            with ThreadPoolExecutor(a.workers) as ex:
+                list(ex.map(lambda i: run_job([script, "fwdec", str(i), tag], ef, "fw"), range(8)))
 
 
 if __name__ == "__main__":
